@@ -30,6 +30,7 @@ class DownloadTest(unittest.TestCase):
             'n=$(wc -l < "$TEST_CALLS")\n'
             'body=$(printf "%s" "$TEST_BODIES" | cut -d "|" -f "$n")\n'
             'printf "$body" > "$output"\n'
+            '[ "$body" != stalled ] || exec /bin/sleep 20\n'
             'sleep "${TEST_SLEEP-0}"\n'
             'exit "${TEST_EXIT-0}"\n'
         )
@@ -68,6 +69,12 @@ class DownloadTest(unittest.TestCase):
         self.assertLessEqual(limits[0], 60)
         self.assertEqual(self.files(), [])
 
+    def test_a_stalled_try_is_given_up_and_repeated(self):
+        started = time.monotonic()
+        self.assertEqual(self.run_download(bodies="stalled|" + IMAGE, FETCH_STALL="2"), 0)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.dest.read_bytes(), b"\xff\xd8image")
+
     def test_uses_the_previewed_original(self):
         copy = self.root / "preview.jpg"
         copy.write_bytes(b"\xff\xd8preview")
@@ -80,7 +87,7 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), b"\xff\xd8image")
 
     def test_an_interrupted_download_leaves_nothing(self):
-        process = subprocess.Popen(self.command(), env=dict(self.env, TEST_BODIES=IMAGE, TEST_SLEEP="0.5"))
+        process = subprocess.Popen(self.command(), env=dict(self.env, TEST_BODIES=IMAGE, TEST_SLEEP="20"))
         part = Path(str(self.dest) + ".part")
         for _ in range(100):
             if part.exists():

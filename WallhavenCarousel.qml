@@ -93,8 +93,13 @@ PluginComponent {
         Proc.runCommand("", ["test", "-d", path], (out, code) => {
             if (path !== root.folder)
                 return;
+            // Proc gave up waiting: a slow disk, not a missing folder
+            if (code === 124)
+                return;
             const found = code === 0;
-            if (found && _listed !== path) {
+            // An empty list can also be a folder that went away and came back,
+            // which the model no longer watches
+            if (found && (_listed !== path || folderModel.count === 0)) {
                 folderModel.folder = "";
                 folderModel.folder = modelUrl(path);
             }
@@ -249,6 +254,7 @@ PluginComponent {
 
     property var tagQueue: []
     property bool tagBusy: false
+    property var tagsRefused: ({}) // name -> true, not asked again this session
 
     Timer {
         id: tagTimer
@@ -276,7 +282,7 @@ PluginComponent {
         const q = [];
         for (const n of names) {
             const m = /^wallhaven-([a-z0-9]+)\./i.exec(n);
-            if (m && tags[n] === undefined)
+            if (m && tags[n] === undefined && !tagsRefused[n])
                 q.push({
                     name: n,
                     wid: m[1]
@@ -314,6 +320,9 @@ PluginComponent {
                 root.tagQueue = [it].concat(root.tagQueue);
                 root.waitForTag(http ? 60000 : 300000);
                 return;
+            } else {
+                // Such as 401, for NSFW without an API key
+                root.tagsRefused[it.name] = true;
             }
             root.waitForTag(1500);
         }, 0, 40000, root);
@@ -328,11 +337,26 @@ PluginComponent {
     // Counts choices of a wallpaper, so that a finished download is applied
     // only if nothing else was chosen in the meantime.
     property int _pick: 0
+    // The last choice that was shown, and the newest finished download that
+    // had to give way to a later choice: it is used if that one fails.
+    property int _shownPick: 0
+    property var _waiting: null
 
     // The user chose this one.
     function apply(name, screenName) {
-        _pick++;
+        _shownPick = ++_pick;
         show(name, screenName);
+    }
+
+    // The latest choice could not be downloaded: back to the one before.
+    function dropPick() {
+        const pending = Object.values(downloading).filter(r => r.pick > _shownPick);
+        const finished = _waiting && _waiting.pick > _shownPick ? _waiting : null;
+        const newest = Math.max(0, ...pending.map(r => r.pick));
+        if (finished && finished.pick > newest)
+            apply(finished.name);
+        else if (newest > 0)
+            _pick = newest;
     }
 
     function show(name, screenName) {
@@ -527,6 +551,9 @@ PluginComponent {
     onFavoritesRandomChanged: shuffledAt = Date.now()
 
     function shuffleIfDue(now) {
+        // The clock was set back
+        if (now < shuffledAt)
+            shuffledAt = now;
         if (now - shuffledAt < favoritesIntervalMin * 60000)
             return;
         shuffledAt = now;
@@ -572,6 +599,11 @@ PluginComponent {
                 setFavorite(name, true);
             if (request.pick > 0 && request.pick === _pick)
                 apply(name);
+            else if (request.pick > Math.max(_shownPick, _waiting ? _waiting.pick : 0))
+                _waiting = {
+                    pick: request.pick,
+                    name: name
+                };
             downloaded(name);
         };
         if (nameSet[name]) {
@@ -591,6 +623,8 @@ PluginComponent {
             delete d[item.wid];
             root.downloading = d;
             if (code !== 0) {
+                if (request.pick > 0 && request.pick === _pick)
+                    dropPick();
                 ToastService?.showError(I18n.trFor("wallhavenCarousel", "Download failed"), item.full);
                 return;
             }

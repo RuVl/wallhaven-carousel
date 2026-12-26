@@ -3,14 +3,20 @@
 // Latin keys by physical position (xkb key codes), as on a US keyboard.
 const ROWS = [[24, "QWERTYUIOP"], [38, "ASDFGHJKL"], [52, "ZXCVBNM,./"]];
 const SLASH = 61;
+let otherScript = false;
 
 // Shortcuts are named by Latin letters. In a layout without them (Cyrillic,
 // Greek) take the letter printed on the same key.
 function latinKey(event) {
     const code = event.nativeScanCode;
     const foreign = event.key >= 0x80 && event.key <= 0xFFFF;
-    // On a Russian keyboard the slash key types a period.
-    if (!foreign && !(event.key === Qt.Key_Period && code === SLASH))
+    if (event.key >= 0x370 && event.key <= 0xFFFF)
+        otherScript = true;
+    else if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z)
+        otherScript = false;
+    // On a Russian keyboard the slash key types a period. So it does on a
+    // Turkish one, where it is meant: the last letter typed tells them apart.
+    if (!foreign && !(otherScript && event.key === Qt.Key_Period && code === SLASH))
         return event.key;
     for (const [first, keys] of ROWS)
         if (code >= first && code < first + keys.length)

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-const Qt = { Key_Period: 0x2e, NoScrollPhase: 0 };
+const Qt = { Key_A: 0x41, Key_Z: 0x5a, Key_Period: 0x2e, NoScrollPhase: 0 };
 const input = vm.createContext({ Qt });
 vm.runInContext(readFileSync(new URL('../input.js', import.meta.url), 'utf8').replace('.pragma library', ''), input);
 
@@ -20,6 +20,7 @@ test('Latin layouts and special keys are left alone', () => {
     assert.equal(key(0x46, 41), 'F');
     assert.equal(key(0x41, 24), 'A'); // AZERTY: A sits where QWERTY has Q
     assert.equal(key(0x2e, 60), '.');
+    assert.equal(key(0x2e, 61), '.'); // Turkish: the period is on the slash key
     assert.equal(input.latinKey({ key: 0x01000000, nativeScanCode: 9 }), 0x01000000); // Escape
     assert.equal(input.latinKey({ key: 0x44a, nativeScanCode: 0 }), 0x44a);
 });

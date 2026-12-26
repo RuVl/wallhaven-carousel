@@ -24,7 +24,7 @@ function hub(overrides = {}) {
         folder: '/walls', folderFound: true, _listed: '/walls', folderModel: { folder: 'file:///walls' },
         favorites: [], favoriteSet: {}, tags: {}, tagsUnsaved: false, tagQueue: [], tagBusy: false,
         overlayVisible: false, mode: 'library', apiKey: '', userAgent: 'test-agent', favoritesIntervalMin: 60, shuffledAt: 0,
-        downloading: {}, downloadScript: '/plugin/download.sh', previewDir: '/cache/preview', _pick: 0, _seq: 0,
+        _shownPick: 0, _waiting: null, tagsRefused: {}, downloading: {}, downloadScript: '/plugin/download.sh', previewDir: '/cache/preview', _pick: 0, _seq: 0,
         tagNext: timer(), tagSave: timer(), scanTimer: timer(),
         pluginId: 'wallhavenCarousel', pluginData: {}, pluginService: { savePluginData: (id, key, value) => saved.push([key, value]) },
         Quickshell: { screens: [{ name: 'eDP-1' }, { name: 'HDMI-A-1' }], env: () => '/home/me' },
@@ -64,6 +64,25 @@ test('a slow download does not replace what was chosen after it', () => {
     assert.deepEqual([...picked.favorites], ['wallhaven-big.jpg']);
 });
 
+test('when the latest choice fails to download, the one before it is used', () => {
+    for (const failsFirst of [true, false]) {
+        const h = hub();
+        h.download(item('a'), true, false);
+        h.download(item('b'), true, false);
+        const [a, b] = h.calls;
+        for (const step of failsFirst ? [() => b.callback('', 1), () => a.callback('', 0)] : [() => a.callback('', 0), () => b.callback('', 1)])
+            step();
+        assert.deepEqual(h.shown, [path('a')]);
+    }
+    const h = hub();
+    h.download(item('a'), true, false);
+    h.apply('gamma.jpg');
+    h.download(item('b'), true, false);
+    h.calls[0].callback('', 0);
+    h.calls[1].callback('', 1);
+    assert.deepEqual(h.shown, ['/walls/gamma.jpg']);
+});
+
 test('a key pressed during a download counts once it ends', () => {
     const h = hub();
     h.download(item('a'), false, false);
@@ -90,6 +109,9 @@ test('the shuffle goes by the clock', () => {
     h.shuffleIfDue(1000 + 3600000);
     h.shuffleIfDue(1000 + 3620000);
     assert.equal(h.shown.length, 1);
+    h.shuffleIfDue(5000); // the clock was set back
+    h.shuffleIfDue(5000 + 3600000);
+    assert.equal(h.shown.length, 2);
 });
 
 test('deleting replaces the wallpaper only where it is in use', () => {
@@ -128,6 +150,14 @@ test('tags: a rate limit or no connection waits and keeps the file, a deleted on
     assert.deepEqual([...h.tags['wallhaven-b.jpg']], ['sea']);
     h.queueTags();
     assert.equal(h.tagQueue.length, 0);
+
+    const refused = hub({ names: ['wallhaven-nsfw.jpg'] });
+    refused.queueTags();
+    refused.calls[0].callback('HTTP 401', 1);
+    refused.tagNext.running = false;
+    refused.queueTags();
+    assert.equal(refused.calls.length, 1);
+    assert.equal(refused.tags['wallhaven-nsfw.jpg'], undefined);
 });
 
 test('tags are saved together, and settings reloaded in between do not undo them', () => {
@@ -164,6 +194,17 @@ test('a missing folder is empty, and is listed once it appears', () => {
     assert.equal(h.folderModel.folder, 'file:///later');
     h.scan();
     assert.deepEqual([...h.names], ['one.jpg']);
+    // A slow disk is not a missing folder
+    h.checkFolder();
+    h.calls[2].callback('', 124);
+    assert.equal(h.folderFound, true);
+    // Removed and created again: the model has to be given the folder anew
+    h.folderModel.count = 0;
+    let given = 0;
+    Object.defineProperty(h.folderModel, 'folder', { set: () => { given++; } });
+    h.checkFolder();
+    h.calls[3].callback('', 0);
+    assert.equal(given, 2);
 });
 
 test('a folder name can hold characters that mean something in a URL', () => {

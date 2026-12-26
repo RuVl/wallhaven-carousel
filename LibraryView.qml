@@ -695,7 +695,9 @@ FocusScope {
                 // Visible beyond the edges of the screen too: CachingImage saves
                 // the thumbnail once, when the picture is loaded, and only of a
                 // visible item. Cards load a few steps before they come into view.
-                visible: fileName !== ""
+                // Not before DMS 2.2 (no cacheOpaque): it saves them as PNG, and
+                // that would freeze the shell on every step.
+                visible: fileName !== "" && ("cacheOpaque" in thumb || mouse.pressed || (x + width > -view.cardW && x < list.width + view.cardW))
 
                 Item {
                     id: shape
