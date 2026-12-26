@@ -22,7 +22,6 @@ FocusScope {
     property string atleast: "1920x1080"
     property int page: 1
     property int lastPage: 1
-    property int total: -1
     property string seed: ""
     // Toplist's period: 1d, 3d, 1w, 1M, 3M, 6M or 1y.
     property string topRange: String(hub.pluginData?.topRange || "1M")
@@ -30,6 +29,17 @@ FocusScope {
     property string errorText: ""
     property int serial: 0
     property bool loaded: false
+
+    // ── Themes ────────────────────────────────────────────────────────────
+    // A theme is one Wallhaven tag. Wallhaven has no "any of these tags", so
+    // the mix runs one search per tag, a few at a time.
+    readonly property var themes: ["nature", "landscape", "mountains", "forest", "ocean", "autumn", "fog", "city", "architecture", "abstract"]
+    // What rarely makes a good wallpaper. Names with spaces need the quotes.
+    readonly property string themeExclude: '-anime -logo -text -watermark -"video game" -games -"PC gaming" -"Squid Game" -cartoon'
+    readonly property int mixSize: 4
+    // A tag from `themes`, "mix", or empty for a plain search.
+    property string theme: String(hub.pluginData?.theme || "")
+    property var mixOrder: []
 
     ListModel {
         id: results
@@ -106,20 +116,51 @@ FocusScope {
     }
 
     function enter() {
-        if (!loaded)
-            search();
+        if (loaded)
+            return;
+        if (theme !== "")
+            applyTheme();
+        search();
+    }
+
+    function applyTheme() {
+        query = "";
+        categories = "101";
+        sorting = "random";
+    }
+
+    // Picking the active theme again turns it off.
+    function pickTheme(name) {
+        theme = theme === name ? "" : name;
+        hub.saveData("theme", theme);
+        if (theme !== "")
+            applyTheme();
+        search();
+    }
+
+    // A typed search replaces the theme.
+    function searchFor(text) {
+        query = text;
+        if (theme !== "") {
+            theme = "";
+            hub.saveData("theme", "");
+        }
+        search();
     }
 
     function leave() {
         hub.showLibrary();
     }
 
-    function url(pageNumber) {
+    function url(pageNumber, tag) {
         const p = [];
         p.push("categories=" + categories);
         p.push("purity=" + (hub.apiKey ? purity : "100"));
         p.push("sorting=" + sorting);
-        if (query.trim() !== "")
+        if (tag) {
+            p.push("q=" + encodeURIComponent("+" + tag + " " + themeExclude));
+            p.push("ratios=16x9,16x10,21x9,32x9");
+        } else if (query.trim() !== "")
             p.push("q=" + encodeURIComponent(query.trim()));
         if (atleast !== "")
             p.push("atleast=" + atleast);
@@ -146,70 +187,142 @@ FocusScope {
     }
 
     function search() {
-        const mine = ++serial;
         page = 1;
         lastPage = 1;
-        loading = true;
-        errorText = "";
+        seed = "";
         loaded = true;
         results.clear();
         grid.currentIndex = -1;
-        Proc.runCommand("wallhavenCarousel.search", hub.fetch(url(1)), (out, code) => {
-            if (mine !== view.serial)
-                return;
-            view.loading = false;
-            if (code !== 0) {
-                view.errorText = view.explain(out);
-                return;
-            }
-            view.take(out);
-            if (results.count > 0)
-                grid.currentIndex = 0;
-        }, 0, 40000, view);
+        if (theme === "mix")
+            mixOrder = shuffled(themes);
+        fetchPage(1);
     }
 
     function loadMore() {
-        if (loading || page >= lastPage || results.count === 0)
+        if (loading)
             return;
-        const mine = ++serial;
-        const next = page + 1;
-        loading = true;
-        errorText = "";
-        Proc.runCommand("wallhavenCarousel.search", hub.fetch(url(next)), (out, code) => {
-            if (mine !== view.serial)
-                return;
-            view.loading = false;
-            if (code !== 0) {
-                view.errorText = view.explain(out);
-                return;
-            }
-            view.page = next;
-            view.take(out);
-        }, 0, 40000, view);
+        if (results.count === 0 && errorText !== "")
+            search();
+        else if (page < lastPage && results.count > 0)
+            fetchPage(page + 1);
     }
 
-    function take(text) {
+    function shuffled(list) {
+        const out = list.slice();
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [out[i], out[j]] = [out[j], out[i]];
+        }
+        return out;
+    }
+
+    // The searches behind one page of results. The mix walks through its
+    // shuffled tags, and takes their next pages once it has used them all.
+    function pageUrls(pageNumber) {
+        if (theme !== "mix")
+            return [url(pageNumber, theme)];
+        const urls = [];
+        const first = (pageNumber - 1) * mixSize;
+        for (let i = first; i < first + mixSize; i++)
+            urls.push(url(1 + Math.floor(i / mixOrder.length), mixOrder[i % mixOrder.length]));
+        return urls;
+    }
+
+    function fetchPage(pageNumber) {
+        const mine = ++serial;
+        const urls = pageUrls(pageNumber);
+        const answers = [];
+        let left = urls.length;
+        loading = true;
+        errorText = "";
+        // No id for Proc: under a shared one, a search still running would hand
+        // its answer to the callback of the search that replaced it.
+        urls.forEach((u, i) => Proc.runCommand("", hub.fetch(u), (out, code) => {
+            if (mine !== view.serial)
+                return;
+            answers[i] = {
+                out: out,
+                code: code
+            };
+            left--;
+            if (left === 0)
+                view.receive(pageNumber, answers);
+        }, 0, 40000, view));
+    }
+
+    function receive(pageNumber, answers) {
+        loading = false;
+        const pages = [];
+        let failure = "";
+        for (const a of answers) {
+            const got = a.code === 0 ? parse(a.out) : {
+                error: explain(a.out)
+            };
+            if (got.error)
+                failure = failure || got.error;
+            else
+                pages.push(got);
+        }
+        // A mix shows what arrived even if some of its searches failed.
+        if (pages.length === 0) {
+            errorText = failure;
+            return;
+        }
+        page = pageNumber;
+        const before = results.count;
+        append(interleaved(pages.map(p => p.data)));
+        if (theme === "mix") {
+            lastPage = results.count > before ? page + 1 : page;
+        } else {
+            const meta = pages[0].meta || {};
+            lastPage = meta.last_page || 1;
+            seed = meta.seed || "";
+        }
+        if (pageNumber === 1 && results.count > 0)
+            grid.currentIndex = 0;
+    }
+
+    function parse(text) {
         let js;
         try {
             js = JSON.parse(text);
         } catch (e) {
-            errorText = I18n.trFor("wallhavenCarousel", "Wallhaven sent an answer that isn't JSON.");
-            return;
+            return {
+                error: I18n.trFor("wallhavenCarousel", "Wallhaven sent an answer that isn't JSON.")
+            };
         }
-        if (!js.data) {
-            errorText = js.error ? String(js.error) : I18n.trFor("wallhavenCarousel", "Wallhaven sent an unexpected answer.");
-            return;
+        if (!js.data)
+            return {
+                error: js.error ? String(js.error) : I18n.trFor("wallhavenCarousel", "Wallhaven sent an unexpected answer.")
+            };
+        return js;
+    }
+
+    // One from each list in turn.
+    function interleaved(lists) {
+        const out = [];
+        for (let i = 0; lists.some(l => i < l.length); i++) {
+            for (const l of lists) {
+                if (i < l.length)
+                    out.push(l[i]);
+            }
         }
-        if (js.meta) {
-            lastPage = js.meta.last_page || 1;
-            total = js.meta.total !== undefined ? js.meta.total : -1;
-            if (js.meta.seed)
-                seed = js.meta.seed;
-        }
-        for (const it of js.data) {
+        return out;
+    }
+
+    // Skips what is already there: a wallpaper can carry several of the tags.
+    function append(items) {
+        const seen = {};
+        for (let i = 0; i < results.count; i++)
+            seen[results.get(i).wid] = true;
+        for (const it of items) {
+            const wid = String(it.id);
+            if (seen[wid])
+                continue;
+            seen[wid] = true;
             const ext = String(it.path).split(".").pop();
             results.append({
-                wid: String(it.id),
+                wid: wid,
                 thumb: String((it.thumbs && (it.thumbs.large || it.thumbs.small)) || it.path),
                 // "large" is always cropped to 16:9; "original" keeps the shape.
                 shape: String((it.thumbs && it.thumbs.original) || it.path),
@@ -433,8 +546,7 @@ FocusScope {
             placeholder: I18n.trFor("wallhavenCarousel", "Search Wallhaven (Enter)")
             text: view.query
             onAccepted: {
-                view.query = text;
-                view.search();
+                view.searchFor(text);
                 grid.forceActiveFocus();
             }
             onEscaped: grid.forceActiveFocus()
@@ -457,6 +569,69 @@ FocusScope {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             spacing: Theme.spacingS
+
+            Repeater {
+                model: [
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Mix"),
+                        v: "mix"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Nature"),
+                        v: "nature"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Landscape"),
+                        v: "landscape"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Mountains"),
+                        v: "mountains"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Forest"),
+                        v: "forest"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Ocean"),
+                        v: "ocean"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Autumn"),
+                        v: "autumn"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Fog"),
+                        v: "fog"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "City"),
+                        v: "city"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Architecture"),
+                        v: "architecture"
+                    },
+                    {
+                        label: I18n.trFor("wallhavenCarousel", "Abstract"),
+                        v: "abstract"
+                    }
+                ]
+                delegate: PillButton {
+                    required property var modelData
+                    implicitHeight: Theme.iconSize + Theme.spacingS
+                    icon: modelData.v === "mix" ? "shuffle" : ""
+                    label: modelData.label
+                    active: view.theme === modelData.v
+                    onClicked: view.pickTheme(modelData.v)
+                }
+            }
+
+            // Full width, so the filters start on their own line.
+            Item {
+                width: filters.width
+                height: 1
+            }
 
             Repeater {
                 model: [

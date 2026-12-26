@@ -47,6 +47,8 @@ The cards use DMS's thumbnail cache at `~/.cache/DankMaterialShell/imagecache`. 
 
 `A` opens a [Wallhaven](https://wallhaven.cc) search in the same overlay, SFW only, with no account or API key. Choose the categories (General, Anime, People), sort by the toplist of the last day, 3 days, week, month, 3 or 6 months or year, hot, latest, most viewed, most favorited, relevance or random, and set a minimum size of 1080p, 1440p or 4K. `Load more` brings the next page. The side panel shows the resolution, file size, views, palette and tags of the selected wallpaper.
 
+The top row has themes, so you don't have to type: nature, landscape, mountains, forest, ocean, autumn, fog, city, architecture and abstract. One click shows random wide wallpapers with that tag, leaving out anime, logos, text and game art. **Mix** draws from several themes at once, and `Load more` brings in the next ones. `Random` deals a new hand. The theme is remembered; click it again to turn it off, or type a search to replace it.
+
 | Key | Button | What happens |
 | --- | --- | --- |
 | `Enter` | Download and use | Downloads it to your folder and sets it |
