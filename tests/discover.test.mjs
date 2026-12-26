@@ -82,7 +82,7 @@ function searching(overrides = {}) {
     const saved = {};
     const list = (name) => JSON.parse(new RegExp(`property var ${name}: (\\[.*\\])`).exec(qml)[1]);
     const made = discovery({
-        previewing: false, theme: '', themes: list('themes'), mixSize: 4, mixOrder: [], serial: 0, page: 1, lastPage: 1, loading: false, errorText: '', loaded: false,
+        previewing: false, theme: '', themes: list('themes'), mixSize: 4, mixOrder: [], beforeTheme: null, serial: 0, page: 1, lastPage: 1, loading: false, errorText: '', loaded: false,
         themeExclude: /themeExclude: '(.*)'/.exec(qml)[1],
         results: { get count() { return rows.length; }, get: i => rows[i], append: r => rows.push(r), clear: () => { rows.length = 0; } },
         ...overrides,
@@ -107,6 +107,8 @@ test('a theme searches its tag at random and is remembered; a typed search repla
     assert.equal(saved.theme, '');
     assert.equal(params(calls[1]).get('q'), 'red car');
     assert.equal(params(calls[1]).has('ratios'), false);
+    assert.equal(params(calls[1]).get('sorting'), 'toplist');
+    assert.equal(params(calls[1]).get('categories'), '111');
 });
 
 test('a remembered theme is applied on opening, and picking it again turns it off', () => {
@@ -118,6 +120,37 @@ test('a remembered theme is applied on opening, and picking it again turns it of
     state.pickTheme('city');
     assert.equal(saved.theme, '');
     assert.equal(params(calls[1]).has('q'), false);
+    assert.equal(params(calls[1]).get('sorting'), 'toplist');
+});
+
+test('switching between themes still goes back to the filters from before', () => {
+    const { state } = searching();
+    Object.assign(state.hub, fetchCommand);
+    state.pickTheme('forest');
+    state.pickTheme('mix');
+    state.pickTheme('mix');
+    assert.equal(state.sorting, 'toplist');
+    assert.equal(state.categories, '111');
+});
+
+test('a mix with nothing to show reports its failures, and goes on past empty themes', () => {
+    const { state, calls, rows } = searching();
+    Object.assign(state.hub, fetchCommand);
+    state.pickTheme('mix');
+    for (const [i, call] of calls.entries())
+        call[2](i === 0 ? answer([]) : 'HTTP 429', i === 0 ? 0 : 1);
+    assert.match(state.errorText, /rate limiting/);
+    state.loadMore();
+    assert.equal(calls.length, 8);
+    for (const call of calls.slice(4))
+        call[2](answer([]), 0);
+    assert.equal(state.errorText, '');
+    assert.equal(state.lastPage, 2);
+    state.loadMore();
+    assert.equal(params(calls[8]).get('q').split(' ')[0].slice(1), state.mixOrder[4]);
+    for (const call of calls.slice(8))
+        call[2](answer(['late']), 0);
+    assert.deepEqual(rows.map(r => r.wid), ['late']);
 });
 
 test('the mix interleaves different tags, drops repeats and goes through every theme', () => {
