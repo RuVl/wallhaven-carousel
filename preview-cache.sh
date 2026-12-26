@@ -29,13 +29,9 @@ if [ -s "$1" ]; then
     [ -s "$1" ] && exit 0
 fi
 
-trap 'rm -f -- "$1.part"' 0
+# shellcheck source=fetch.sh
+. "$(dirname -- "$0")/fetch.sh"
+trap 'stop_fetch; rm -f -- "$1.part"' 0
 trap 'exit 1' 1 2 15
-for attempt in 1 2; do
-    if dms dl --connect-timeout 10 --timeout 180 --user-agent "$3" \
-        -o "$1.part" "$2" >/dev/null 2>&1 && [ -s "$1.part" ]; then
-        mv -- "$1.part" "$1" && exit 0
-    fi
-    [ "$attempt" -eq 2 ] || sleep 1
-done
-exit 1
+# Ends before the 400 seconds QML allows.
+fetch_image "$2" "$1.part" "$3" 380 2 && mv -- "$1.part" "$1"

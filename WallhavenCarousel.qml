@@ -44,14 +44,25 @@ PluginComponent {
         return stripFile(Paths.pictures);
     }
 
-    readonly property string currentPath: {
-        const p = stripFile(SessionData.wallpaperPath);
-        return p.startsWith("#") ? "" : p;
-    }
-    readonly property string currentName: currentPath.substring(currentPath.lastIndexOf("/") + 1)
+    readonly property string currentName: baseName(SessionData.wallpaperPath)
 
-    function urlFor(name) {
-        return "file://" + folder + "/" + encodeURIComponent(name);
+    // The file name of a wallpaper, empty for a plain color.
+    function baseName(path) {
+        const p = stripFile(path);
+        return p.startsWith("#") ? "" : p.substring(p.lastIndexOf("/") + 1);
+    }
+
+    // The name of the wallpaper one monitor shows.
+    function nameOn(screenName) {
+        if (!SessionData.perMonitorWallpaper || !screenName)
+            return currentName;
+        return baseName(SessionData.getMonitorWallpaper(screenName));
+    }
+
+    // FolderListModel decodes its folder twice, so that a folder name with
+    // #, ? or % has to be encoded twice.
+    function modelUrl(path) {
+        return "file://" + path.split("/").map(p => encodeURIComponent(encodeURIComponent(p))).join("/");
     }
 
     // ── Files in the folder ───────────────────────────────────────────────
@@ -60,13 +71,42 @@ PluginComponent {
 
     FolderListModel {
         id: folderModel
-        folder: "file://" + root.folder
         nameFilters: ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.gif", "*.bmp", "*.jxl", "*.avif", "*.heif"]
         caseSensitive: false
         showDirs: false
         sortField: FolderListModel.Name
         onCountChanged: scanTimer.restart()
         onStatusChanged: scanTimer.restart()
+    }
+
+    // FolderListModel lists the shell's own working directory when it is given
+    // a folder that doesn't exist, and doesn't notice when it appears.
+    property bool folderFound: false
+    property string _listed: ""
+    onFolderChanged: {
+        folderFound = false;
+        checkFolder();
+    }
+
+    function checkFolder() {
+        const path = folder;
+        Proc.runCommand("", ["test", "-d", path], (out, code) => {
+            if (path !== root.folder)
+                return;
+            // Proc gave up waiting: a slow disk, not a missing folder
+            if (code === 124)
+                return;
+            const found = code === 0;
+            // An empty list can also be a folder that went away and came back,
+            // which the model no longer watches
+            if (found && (_listed !== path || folderModel.count === 0)) {
+                folderModel.folder = "";
+                folderModel.folder = modelUrl(path);
+            }
+            _listed = found ? path : "";
+            folderFound = found;
+            scanTimer.restart();
+        }, 0, 5000, root);
     }
 
     Timer {
@@ -78,7 +118,7 @@ PluginComponent {
     function scan() {
         const out = [];
         const set = {};
-        for (let i = 0; i < folderModel.count; i++) {
+        for (let i = 0; folderFound && i < folderModel.count; i++) {
             const n = folderModel.get(i, "fileName");
             out.push(n);
             set[n] = true;
@@ -175,8 +215,26 @@ PluginComponent {
     }
 
     property var tags: ({})
+    // Saving rewrites the whole settings file on the shell's main thread, so
+    // tags fetched one after another are saved together.
+    property bool tagsUnsaved: false
+
+    Timer {
+        id: tagSave
+        interval: 30000
+        onTriggered: root.saveTags()
+    }
+
+    function saveTags() {
+        if (!tagsUnsaved)
+            return;
+        tagsUnsaved = false;
+        saveData("tags", tags);
+    }
 
     function loadTags() {
+        if (tagsUnsaved)
+            return;
         const v = pluginData?.tags;
         const t = v ? JSON.parse(JSON.stringify(v)) : {};
         if (JSON.stringify(t) !== JSON.stringify(tags))
@@ -190,11 +248,13 @@ PluginComponent {
         else
             t[name] = list;
         tags = t;
-        saveData("tags", t);
+        tagsUnsaved = true;
+        tagSave.start();
     }
 
     property var tagQueue: []
     property bool tagBusy: false
+    property var tagsRefused: ({}) // name -> true, not asked again this session
 
     Timer {
         id: tagTimer
@@ -204,7 +264,6 @@ PluginComponent {
 
     Timer {
         id: tagNext
-        interval: 1500
         onTriggered: root.nextTag()
     }
 
@@ -223,35 +282,84 @@ PluginComponent {
         const q = [];
         for (const n of names) {
             const m = /^wallhaven-([a-z0-9]+)\./i.exec(n);
-            if (m && tags[n] === undefined)
+            if (m && tags[n] === undefined && !tagsRefused[n])
                 q.push({
                     name: n,
                     wid: m[1]
                 });
         }
         tagQueue = q;
-        nextTag();
+        // Unless it is waiting its turn already
+        if (!tagNext.running)
+            nextTag();
     }
 
     function nextTag() {
         if (tagBusy || tagQueue.length === 0)
             return;
+        // Searching has the first claim on Wallhaven's 45 requests a minute
+        if (overlayVisible && mode === "discover") {
+            waitForTag(60000);
+            return;
+        }
         tagBusy = true;
         const it = tagQueue[0];
         tagQueue = tagQueue.slice(1);
         Proc.runCommand("wallhavenCarousel.tags", fetch("https://wallhaven.cc/api/v1/w/" + it.wid), (out, code) => {
             root.tagBusy = false;
+            const http = /HTTP (\d+)/.exec(String(out));
             if (code === 0) {
                 try {
                     root.setTags(it.name, JSON.parse(out).data.tags.map(t => t.name).slice(0, 12));
                 } catch (e) {}
+            } else if (http && http[1] === "404") {
+                // Deleted on Wallhaven: don't ask again
+                root.setTags(it.name, []);
+            } else if (!http || http[1] === "429") {
+                // Offline or over the limit: the same one again, later
+                root.tagQueue = [it].concat(root.tagQueue);
+                root.waitForTag(http ? 60000 : 300000);
+                return;
+            } else {
+                // Such as 401, for NSFW without an API key
+                root.tagsRefused[it.name] = true;
             }
-            tagNext.restart();
+            root.waitForTag(1500);
         }, 0, 40000, root);
     }
 
+    function waitForTag(ms) {
+        tagNext.interval = ms;
+        tagNext.restart();
+    }
+
     // ── Apply, delete ─────────────────────────────────────────────────────
+    // Counts choices of a wallpaper, so that a finished download is applied
+    // only if nothing else was chosen in the meantime.
+    property int _pick: 0
+    // The last choice that was shown, and the newest finished download that
+    // had to give way to a later choice: it is used if that one fails.
+    property int _shownPick: 0
+    property var _waiting: null
+
+    // The user chose this one.
     function apply(name, screenName) {
+        _shownPick = ++_pick;
+        show(name, screenName);
+    }
+
+    // The latest choice could not be downloaded: back to the one before.
+    function dropPick() {
+        const pending = Object.values(downloading).filter(r => r.pick > _shownPick);
+        const finished = _waiting && _waiting.pick > _shownPick ? _waiting : null;
+        const newest = Math.max(0, ...pending.map(r => r.pick));
+        if (finished && finished.pick > newest)
+            apply(finished.name);
+        else if (newest > 0)
+            _pick = newest;
+    }
+
+    function show(name, screenName) {
         const path = folder + "/" + name;
         if (SessionData.perMonitorWallpaper) {
             if (screenName) {
@@ -268,11 +376,23 @@ PluginComponent {
 
     property int _seq: 0
 
+    // Puts `replacement` wherever `name` is the wallpaper in use.
+    function replaceInUse(name, replacement) {
+        if (!SessionData.perMonitorWallpaper) {
+            if (name === currentName)
+                show(replacement);
+            return;
+        }
+        for (const s of Quickshell.screens)
+            if (nameOn(s.name) === name)
+                show(replacement, s.name);
+    }
+
     // Goes to the Trash, never deleted for good. If it was the wallpaper in
     // use, `replacement` takes its place first.
     function deleteWallpaper(name, replacement) {
-        if (name === currentName && replacement)
-            apply(replacement);
+        if (replacement)
+            replaceInUse(name, replacement);
         Proc.runCommand("wallhavenCarousel.trash." + (++_seq), ["sh", "-c", 'exec dms trash put "$1" 2>&1', "sh", folder + "/" + name], (out, code) => {
             if (code !== 0) {
                 ToastService?.showError(I18n.trFor("wallhavenCarousel", "Couldn't move it to the Trash"), String(out));
@@ -376,12 +496,17 @@ PluginComponent {
         _changingCycling = false;
     }
 
-    function pickRandomFavorite() {
+    // Another favorite than the one in use, or an empty string.
+    function randomFavorite() {
         const pool = favorites.filter(n => nameSet[n] && n !== currentName);
-        if (pool.length === 0)
-            return false;
-        apply(pool[Math.floor(Math.random() * pool.length)]);
-        return true;
+        return pool.length === 0 ? "" : pool[Math.floor(Math.random() * pool.length)];
+    }
+
+    function pickRandomFavorite() {
+        const name = randomFavorite();
+        if (name)
+            apply(name);
+        return name !== "";
     }
 
     function setFavoritesRandom(on) {
@@ -420,11 +545,29 @@ PluginComponent {
         }
     }
 
+    // Measured by the clock: a timer of the whole interval would start over
+    // after every lock.
+    property real shuffledAt: Date.now()
+    onFavoritesRandomChanged: shuffledAt = Date.now()
+
+    function shuffleIfDue(now) {
+        // The clock was set back
+        if (now < shuffledAt)
+            shuffledAt = now;
+        if (now - shuffledAt < favoritesIntervalMin * 60000)
+            return;
+        shuffledAt = now;
+        // Not `apply`: the user may be waiting for a download to be applied
+        const name = randomFavorite();
+        if (name)
+            show(name);
+    }
+
     Timer {
-        interval: root.favoritesIntervalMin * 60000
+        interval: 20000
         running: root.favoritesRandom && !SessionService.locked
         repeat: true
-        onTriggered: root.pickRandomFavorite()
+        onTriggered: root.shuffleIfDue(Date.now())
     }
 
     // ── Wallhaven downloads ───────────────────────────────────────────────
@@ -432,7 +575,10 @@ PluginComponent {
     // DiscoverView.fetchFull); a download reuses them instead of fetching again.
     readonly property string previewDir: stripFile(Paths.cache) + "/wallhavenCarousel/preview"
     readonly property string previewScript: pluginService ? pluginService.getPluginPath(pluginId) + "/preview-cache.sh" : ""
+    readonly property string downloadScript: pluginService ? pluginService.getPluginPath(pluginId) + "/download.sh" : ""
 
+    // wid -> { pick, favorite }: what to do with the file once it is here.
+    // `pick` is the choice it belongs to (see _pick), 0 to only download.
     property var downloading: ({})
 
     signal downloaded(string name)
@@ -440,36 +586,50 @@ PluginComponent {
     // item: { wid, full, fileName }
     function download(item, thenApply, thenFavorite) {
         const name = item.fileName;
+        const request = downloading[item.wid] || {
+            pick: 0,
+            favorite: false
+        };
+        if (thenApply)
+            request.pick = ++_pick;
+        if (thenFavorite)
+            request.favorite = true;
         const finish = () => {
-            if (thenFavorite)
+            if (request.favorite)
                 setFavorite(name, true);
-            if (thenApply)
+            if (request.pick > 0 && request.pick === _pick)
                 apply(name);
+            else if (request.pick > Math.max(_shownPick, _waiting ? _waiting.pick : 0))
+                _waiting = {
+                    pick: request.pick,
+                    name: name
+                };
             downloaded(name);
         };
         if (nameSet[name]) {
             finish();
             return;
         }
+        // Already on its way: it now also does what was asked for here
         if (downloading[item.wid])
             return;
         downloading = Object.assign({}, downloading, {
-            [item.wid]: true
+            [item.wid]: request
         });
         const dest = folder + "/" + name;
-        // Downloads to .part and only then renames, so the folder never shows
-        // a half-written file. Three tries, for a flaky connection. An
-        // original already fetched for the preview is copied instead.
-        const script = 'mkdir -p "$(dirname "$1")" || exit 1; if [ -s "$4" ] && cp "$4" "$1.part"; then exec mv "$1.part" "$1"; fi; for i in 1 2 3; do dms dl --connect-timeout 10 --timeout 180 --user-agent "$3" -o "$1.part" "$2" >/dev/null 2>&1 && exec mv "$1.part" "$1"; sleep 2; done; rm -f "$1.part"; exit 1';
-        Proc.runCommand("wallhavenCarousel.download." + item.wid, ["sh", "-c", script, "sh", dest, item.full, userAgent, previewDir + "/" + name], (out, code) => {
+        // Its time limit ends before the one of Proc, which would kill it.
+        Proc.runCommand("wallhavenCarousel.download." + item.wid, ["sh", downloadScript, dest, item.full, userAgent, "570", previewDir + "/" + name], (out, code) => {
             const d = Object.assign({}, root.downloading);
             delete d[item.wid];
             root.downloading = d;
             if (code !== 0) {
+                if (request.pick > 0 && request.pick === _pick)
+                    dropPick();
                 ToastService?.showError(I18n.trFor("wallhavenCarousel", "Download failed"), item.full);
                 return;
             }
-            scanTimer.restart();
+            // Also finds a folder that the download has just created
+            checkFolder();
             finish();
         }, 0, 600000, root);
     }
@@ -483,12 +643,15 @@ PluginComponent {
         const s = CompositorService.getFocusedScreen();
         if (s)
             overlay.screen = s;
+        checkFolder();
         library.reset();
         overlay.visible = true;
         Qt.callLater(focusMode);
     }
 
     function close() {
+        // Or the full-size picture stays decoded, and keeps being refreshed
+        discover.previewing = false;
         overlay.visible = false;
     }
 
@@ -541,10 +704,11 @@ PluginComponent {
         }
         // Marks or unmarks the wallpaper in use.
         function favorite(): string {
-            if (!root.currentName || !root.nameSet[root.currentName])
+            const name = root.nameOn(CompositorService.getFocusedScreen()?.name);
+            if (!name || !root.nameSet[name])
                 return "no-current";
-            root.toggleFavorite(root.currentName);
-            return root.favoriteSet[root.currentName] ? "favorited" : "unfavorited";
+            root.toggleFavorite(name);
+            return root.favoriteSet[name] ? "favorited" : "unfavorited";
         }
         // Switches now to a random favorite.
         function random(): string {
@@ -609,10 +773,12 @@ PluginComponent {
         }
     }
 
+    Component.onDestruction: saveTags()
+
     Component.onCompleted: {
         loadFavorites();
         loadTags();
-        scanTimer.restart();
+        checkFolder();
         console.info("wallhavenCarousel: ready (dms ipc call wallhavenCarousel toggle)");
     }
 }

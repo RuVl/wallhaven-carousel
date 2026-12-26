@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell.Widgets
 import qs.Common
 import qs.DCommon.Widgets
+import "input.js" as Input
 
 // The library: the folder's wallpapers in a skewed carousel.
 FocusScope {
@@ -141,6 +142,8 @@ FocusScope {
         favoritesOnly = false;
     }
 
+    // The wallpaper in use on this monitor.
+    readonly property string inUseName: hub.nameOn(screenName)
     readonly property bool currentIsFavorite: !!current && !!hub.favoriteSet[current.name]
 
     function focusList() {
@@ -155,7 +158,8 @@ FocusScope {
         confirmName = "";
         clearFilters();
         filtersOpen = false;
-        pendingSelect = hub.currentName;
+        // One from another folder never shows up here, so don't wait for it
+        pendingSelect = hub.names.length === 0 || hub.nameSet[inUseName] ? inUseName : "";
         rebuild();
     }
 
@@ -246,11 +250,15 @@ FocusScope {
         }
     }
 
-    function neighbour() {
-        if (entries.length < 2)
-            return "";
-        const i = list.currentIndex;
-        return entries[i + 1 < entries.length ? i + 1 : i - 1].name;
+    // The wallpaper next to `name`: among those shown, or in the whole folder
+    // if a filter leaves it alone.
+    function neighbour(name) {
+        for (const names of [entries.map(e => e.name), hub.names]) {
+            const i = names.indexOf(name);
+            if (i >= 0 && names.length > 1)
+                return names[i + 1 < names.length ? i + 1 : i - 1];
+        }
+        return "";
     }
 
     function applyCurrent() {
@@ -268,7 +276,7 @@ FocusScope {
     function confirmDelete() {
         const name = confirmName;
         confirmName = "";
-        hub.deleteWallpaper(name, neighbour());
+        hub.deleteWallpaper(name, neighbour(name));
     }
 
     function openSearch() {
@@ -566,16 +574,17 @@ FocusScope {
         Keys.onPressed: event => {
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                 return;
+            const key = Input.latinKey(event);
             if (view.confirmName !== "") {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Y)
+                if (key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Y)
                     view.confirmDelete();
-                else if (event.key === Qt.Key_Escape || event.key === Qt.Key_N)
+                else if (key === Qt.Key_Escape || key === Qt.Key_N)
                     view.confirmName = "";
                 event.accepted = true;
                 return;
             }
             event.accepted = true;
-            switch (event.key) {
+            switch (key) {
             case Qt.Key_Left:
             case Qt.Key_H:
                 list.decrementCurrentIndex();
@@ -635,7 +644,7 @@ FocusScope {
             case Qt.Key_Escape:
                 if (view.searchText !== "" || view.searching)
                     view.closeSearch();
-                else if (view.colorFilter !== "" || view.tagFilter !== "")
+                else if (view.anyFilter)
                     view.clearFilters();
                 else
                     view.hub.close();
@@ -667,7 +676,7 @@ FocusScope {
                 readonly property real g: list.growth(idx)
                 readonly property real dist: Math.abs(idx - list.pos)
                 readonly property bool isFavorite: !!view.hub.favoriteSet[fileName]
-                readonly property bool inUse: fileName === view.hub.currentName
+                readonly property bool inUse: fileName !== "" && fileName === view.inUseName
 
                 // Grows to 16:9 when selected, shrinks back to a slice when left.
                 readonly property real cardWidth: view.cardW + list.grow * g
@@ -683,8 +692,12 @@ FocusScope {
                 z: g
                 width: cardWidth
                 height: list.height
-                // Stays visible while dragged, so the drag keeps its grab.
-                visible: fileName !== "" && (mouse.pressed || (x + width > -view.cardW && x < list.width + view.cardW))
+                // Visible beyond the edges of the screen too: CachingImage saves
+                // the thumbnail once, when the picture is loaded, and only of a
+                // visible item. Cards load a few steps before they come into view.
+                // Not before DMS 2.2 (no cacheOpaque): it saves them as PNG, and
+                // that would freeze the shell on every step.
+                visible: fileName !== "" && ("cacheOpaque" in thumb || mouse.pressed || (x + width > -view.cardW && x < list.width + view.cardW))
 
                 Item {
                     id: shape
@@ -877,11 +890,12 @@ FocusScope {
 
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            property real rest: 0
             onWheel: event => {
-                if (event.angleDelta.y + event.angleDelta.x > 0)
-                    list.decrementCurrentIndex();
-                else
-                    list.incrementCurrentIndex();
+                const moved = Input.wheelSteps(rest, event);
+                rest = moved.rest;
+                if (moved.steps !== 0 && list.count > 0)
+                    list.currentIndex = Math.max(0, Math.min(list.count - 1, list.currentIndex + moved.steps));
             }
         }
     }
@@ -892,7 +906,7 @@ FocusScope {
         color: Theme.surfaceText
         opacity: 0.7
         font.pixelSize: Theme.fontSizeLarge
-        text: view.favoritesOnly && view.colorFilter === "" && view.tagFilter === "" ? I18n.trFor("wallhavenCarousel", "No favorites yet. Press F on a wallpaper.") : view.anyFilter ? I18n.trFor("wallhavenCarousel", "Nothing matches these filters.") : I18n.trFor("wallhavenCarousel", "The folder is empty. Press A to download from Wallhaven.")
+        text: !view.hub.folderFound ? I18n.trFor("wallhavenCarousel", "The folder doesn't exist: %1").arg(view.hub.folder) : view.favoritesOnly && view.colorFilter === "" && view.tagFilter === "" ? I18n.trFor("wallhavenCarousel", "No favorites yet. Press F on a wallpaper.") : view.anyFilter ? I18n.trFor("wallhavenCarousel", "Nothing matches these filters.") : I18n.trFor("wallhavenCarousel", "The folder is empty. Press A to download from Wallhaven.")
     }
 
     // ── Bottom bar ────────────────────────────────────────────────────────
@@ -927,7 +941,7 @@ FocusScope {
             StyledText {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: view.current !== null
-                text: I18n.trFor("wallhavenCarousel", "%1 of %2").arg(list.currentIndex + 1).arg(list.count) + (view.currentIsFavorite ? " · " + I18n.trFor("wallhavenCarousel", "favorite") : "") + (view.current && view.current.name === view.hub.currentName ? " · " + I18n.trFor("wallhavenCarousel", "in use") : "")
+                text: I18n.trFor("wallhavenCarousel", "%1 of %2").arg(list.currentIndex + 1).arg(list.count) + (view.currentIsFavorite ? " · " + I18n.trFor("wallhavenCarousel", "favorite") : "") + (view.current && view.current.name === view.inUseName ? " · " + I18n.trFor("wallhavenCarousel", "in use") : "")
                 color: Theme.surfaceText
                 opacity: 0.6
                 font.pixelSize: Theme.fontSizeMedium

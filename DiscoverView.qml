@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Widgets
 import qs.Common
 import qs.DCommon.Widgets
+import "input.js" as Input
 
 // Adding wallpapers: a Wallhaven search (SFW, or Sketchy/NSFW with an API key). Picking one opens the
 // controls; downloading puts the file in the folder and, if asked, uses and
@@ -52,9 +53,10 @@ FocusScope {
     readonly property bool selectedBusy: !!selected && !!hub.downloading[selected.wid]
     readonly property bool selectedIsFavorite: !!selected && !!hub.favoriteSet[selected.fileName]
 
-    // Details of the selected one (tags, uploader), fetched on demand.
-    property string detailFor: ""
-    property var detail: ({})
+    // Details (tags, uploader) by wid, fetched when a result stays selected.
+    property var details: ({})
+    property var fetchingDetail: ({}) // wid -> true
+    readonly property var detail: (selected && details[selected.wid]) || ({})
 
     // The preview: the selected wallpaper at full size, before downloading.
     property bool previewing: false
@@ -355,29 +357,42 @@ FocusScope {
         }
     }
 
+    // Waits for a pause: stepping through the results would use up the 45
+    // requests a minute that searches need too.
+    Timer {
+        id: detailTimer
+        interval: 400
+        onTriggered: {
+            if (view.selected)
+                view.fetchDetail(view.selected.wid);
+        }
+    }
+
     function fetchDetail(wid) {
-        if (detailFor === wid)
+        if (details[wid] || fetchingDetail[wid])
             return;
-        detailFor = wid;
-        detail = ({});
-        Proc.runCommand("wallhavenCarousel.detail", hub.fetch(api + "/w/" + wid), (out, code) => {
-            if (code !== 0 || view.detailFor !== wid)
+        fetchingDetail[wid] = true;
+        // No id for Proc, as in fetchPage: this answer belongs to this wid.
+        Proc.runCommand("", hub.fetch(api + "/w/" + wid), (out, code) => {
+            delete fetchingDetail[wid];
+            if (code !== 0)
                 return;
             try {
                 const d = JSON.parse(out).data;
-                view.detail = {
-                    tags: (d.tags || []).map(t => t.name),
-                    uploader: d.uploader ? d.uploader.username : ""
-                };
+                view.details = Object.assign({}, view.details, {
+                    [wid]: {
+                        tags: (d.tags || []).map(t => t.name),
+                        uploader: d.uploader ? d.uploader.username : ""
+                    }
+                });
             } catch (e) {}
-        }, 250, 30000, view);
+        }, 0, 30000, view);
     }
 
     onSelectedChanged: {
         fullProgress = 0;
-        if (selected)
-            fetchDetail(selected.wid);
-        else if (previewing)
+        detailTimer.restart();
+        if (!selected && previewing)
             closePreview();
         prefetchAround();
     }
@@ -408,12 +423,15 @@ FocusScope {
         return it && isCached(it.wid) ? "file://" + cachedPath(it) : "";
     }
 
-    // The width the original is decoded at: the same for the picture and the
-    // neighbors, so they share one decoded copy.
+    // The width the original is decoded at: what filling the screen takes, for
+    // both modes, so switching doesn't decode again. The same for the picture
+    // and the neighbors, so they share one decoded copy.
     function decodeWidth(resolution) {
-        const m = /^(\d+)x/.exec(resolution || "");
-        const w = Math.round(preview.width * 2);
-        return m ? Math.min(Number(m[1]), w) : w;
+        const m = /^(\d+)x(\d+)$/.exec(resolution || "");
+        if (!m)
+            return Math.round(preview.width * Screen.devicePixelRatio);
+        const filled = Math.max(preview.width, preview.height * Number(m[1]) / Number(m[2]));
+        return Math.min(Number(m[1]), Math.ceil(filled * Screen.devicePixelRatio));
     }
 
     function prefetchAround() {
@@ -894,12 +912,13 @@ FocusScope {
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                 return;
             event.accepted = true;
-            switch (event.key) {
+            const key = Input.latinKey(event);
+            switch (key) {
             case Qt.Key_Return:
             case Qt.Key_Enter:
             case Qt.Key_F:
             case Qt.Key_D:
-                view.act(event.key);
+                view.act(key);
                 break;
             case Qt.Key_Space:
                 view.openPreview();
@@ -1134,7 +1153,7 @@ FocusScope {
                 width: parent.width
                 spacing: Theme.spacingS
                 Repeater {
-                    model: view.detailFor === (view.selected ? view.selected.wid : "") && view.detail.tags ? view.detail.tags.slice(0, 12) : []
+                    model: (view.detail.tags || []).slice(0, 12)
                     delegate: Rectangle {
                         required property string modelData
                         height: Theme.iconSize
@@ -1241,7 +1260,7 @@ FocusScope {
 
     // ── Preview ───────────────────────────────────────────────────────────
     // A small copy shows at once and the original fades in over it. The
-    // original is decoded once, at most twice the screen width; fit and fill
+    // original is decoded once, at the size that fills the screen; fit and fill
     // only resize the item, so switching never downloads it again.
     FocusScope {
         id: preview
@@ -1262,7 +1281,12 @@ FocusScope {
 
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: event => view.step(event.angleDelta.y + event.angleDelta.x > 0 ? -1 : 1)
+            property real rest: 0
+            onWheel: event => {
+                const moved = Input.wheelSteps(rest, event);
+                rest = moved.rest;
+                view.step(moved.steps);
+            }
         }
 
         Item {
@@ -1366,7 +1390,8 @@ FocusScope {
                 if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                     return;
                 event.accepted = true;
-                switch (event.key) {
+                const key = Input.latinKey(event);
+                switch (key) {
                 case Qt.Key_Left:
                 case Qt.Key_H:
                     view.step(-1);
@@ -1386,7 +1411,7 @@ FocusScope {
                     view.closePreview();
                     break;
                 default:
-                    event.accepted = view.act(event.key);
+                    event.accepted = view.act(key);
                 }
             }
         }
