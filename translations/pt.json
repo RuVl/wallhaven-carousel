@@ -322,5 +322,38 @@
   },
   "Rounds the wallpaper cards to match DMS's corner radius.": {
     "Rounds the wallpaper cards to match DMS's corner radius.": "Arredonda os cards dos papéis de parede no mesmo raio de canto do DMS."
+  },
+  "Mix": {
+    "Mix": "Mistura"
+  },
+  "Nature": {
+    "Nature": "Natureza"
+  },
+  "Landscape": {
+    "Landscape": "Paisagem"
+  },
+  "Mountains": {
+    "Mountains": "Montanhas"
+  },
+  "Forest": {
+    "Forest": "Floresta"
+  },
+  "Ocean": {
+    "Ocean": "Oceano"
+  },
+  "Autumn": {
+    "Autumn": "Outono"
+  },
+  "Fog": {
+    "Fog": "Neblina"
+  },
+  "City": {
+    "City": "Cidade"
+  },
+  "Architecture": {
+    "Architecture": "Arquitetura"
+  },
+  "Abstract": {
+    "Abstract": "Abstrato"
   }
 }

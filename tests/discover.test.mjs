@@ -75,3 +75,98 @@ test('failed previews are not cached and can be retried', () => {
     assert.equal(state.isCached('2'), true);
     assert.equal(state.fullSource(state.results.get(2)), 'file:///cache/preview/wallhaven-2.jpg');
 });
+
+// A results model that really stores rows, for the search functions.
+function searching(overrides = {}) {
+    const rows = [];
+    const saved = {};
+    const list = (name) => JSON.parse(new RegExp(`property var ${name}: (\\[.*\\])`).exec(qml)[1]);
+    const made = discovery({
+        previewing: false, theme: '', themes: list('themes'), mixSize: 4, mixOrder: [], serial: 0, page: 1, lastPage: 1, loading: false, errorText: '', loaded: false,
+        themeExclude: /themeExclude: '(.*)'/.exec(qml)[1],
+        results: { get count() { return rows.length; }, get: i => rows[i], append: r => rows.push(r), clear: () => { rows.length = 0; } },
+        ...overrides,
+    });
+    made.state.hub.saveData = (key, value) => { saved[key] = value; };
+    return { ...made, rows, saved };
+}
+const answer = (ids, meta = {}) => JSON.stringify({ data: ids.map(id => ({ id, path: `https://w.wallhaven.cc/${id}.jpg` })), meta });
+const params = call => new URL(call[1].at(-1)).searchParams;
+const fetchCommand = { fetch: url => ['fetch', url] };
+
+test('a theme searches its tag at random and is remembered; a typed search replaces it', () => {
+    const { state, calls, saved } = searching();
+    Object.assign(state.hub, fetchCommand);
+    state.pickTheme('forest');
+    assert.equal(saved.theme, 'forest');
+    assert.equal(calls.length, 1);
+    assert.match(params(calls[0]).get('q'), /^\+forest -anime .*-"video game"/);
+    assert.equal(params(calls[0]).get('sorting'), 'random');
+    assert.equal(params(calls[0]).get('categories'), '101');
+    state.searchFor('red car');
+    assert.equal(saved.theme, '');
+    assert.equal(params(calls[1]).get('q'), 'red car');
+    assert.equal(params(calls[1]).has('ratios'), false);
+});
+
+test('a remembered theme is applied on opening, and picking it again turns it off', () => {
+    const { state, calls, saved } = searching({ theme: 'city' });
+    Object.assign(state.hub, fetchCommand);
+    state.enter();
+    assert.match(params(calls[0]).get('q'), /^\+city /);
+    assert.equal(params(calls[0]).get('sorting'), 'random');
+    state.pickTheme('city');
+    assert.equal(saved.theme, '');
+    assert.equal(params(calls[1]).has('q'), false);
+});
+
+test('the mix interleaves different tags, drops repeats and goes through every theme', () => {
+    const { state, calls, rows } = searching();
+    Object.assign(state.hub, fetchCommand);
+    state.pickTheme('mix');
+    assert.equal(calls.length, 4);
+    calls[1][2](answer(['b1', 'shared']), 0);
+    calls[3][2]('HTTP 429', 1);
+    calls[0][2](answer(['a1', 'a2']), 0);
+    assert.equal(rows.length, 0);
+    calls[2][2](answer(['shared']), 0);
+    assert.deepEqual(rows.map(r => r.wid), ['a1', 'b1', 'shared', 'a2']);
+    assert.equal(state.errorText, '');
+    assert.equal(state.grid.currentIndex, 0);
+
+    for (const page of [2, 3]) {
+        state.loadMore();
+        for (const [i, call] of calls.slice(-4).entries())
+            call[2](answer([`p${page}-${i}`]), 0);
+    }
+    const asked = calls.map(c => params(c).get('q').split(' ')[0].slice(1));
+    assert.deepEqual([...asked.slice(0, 10)].sort(), [...state.themes].sort());
+    assert.deepEqual(calls.map(c => params(c).get('page')), [...Array(10).fill('1'), '2', '2']);
+    assert.equal(state.lastPage, 4);
+});
+
+test('answers of a replaced search are ignored, and a failed one can be retried', () => {
+    const { state, calls, rows } = searching();
+    Object.assign(state.hub, fetchCommand);
+    state.pickTheme('mix');
+    state.pickTheme('ocean');
+    for (const call of calls.slice(0, 4))
+        call[2](answer(['old']), 0);
+    assert.equal(rows.length, 0);
+    assert.equal(state.loading, true);
+    calls[4][2]('HTTP 429', 1);
+    assert.match(state.errorText, /rate limiting/);
+    state.loadMore();
+    assert.equal(calls.length, 6);
+    calls[5][2](answer(['new'], { last_page: 3, seed: 'abc' }), 0);
+    assert.deepEqual(rows.map(r => r.wid), ['new']);
+    state.loadMore();
+    assert.equal(params(calls[6]).get('seed'), 'abc');
+    assert.equal(params(calls[6]).get('page'), '2');
+});
+
+test('every theme has a button', () => {
+    const buttons = [...qml.matchAll(/v: "(\w+)"/g)].map(m => m[1]);
+    for (const theme of ['mix', ...searching().state.themes])
+        assert.ok(buttons.includes(theme), theme);
+});
