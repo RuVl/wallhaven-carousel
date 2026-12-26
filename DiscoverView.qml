@@ -40,6 +40,8 @@ FocusScope {
     // A tag from `themes`, "mix", or empty for a plain search.
     property string theme: String(hub.pluginData?.theme || "")
     property var mixOrder: []
+    // Categories and sorting from before the theme, to go back to.
+    property var beforeTheme: null
 
     ListModel {
         id: results
@@ -124,32 +126,44 @@ FocusScope {
     }
 
     function applyTheme() {
+        if (!beforeTheme)
+            beforeTheme = {
+                categories: categories,
+                sorting: sorting
+            };
         query = "";
         categories = "101";
         sorting = "random";
     }
 
+    function clearTheme() {
+        theme = "";
+        hub.saveData("theme", "");
+        if (beforeTheme) {
+            categories = beforeTheme.categories;
+            sorting = beforeTheme.sorting;
+            beforeTheme = null;
+        }
+    }
+
     // Picking the active theme again turns it off.
     function pickTheme(name) {
-        theme = theme === name ? "" : name;
-        hub.saveData("theme", theme);
-        if (theme !== "")
+        if (theme === name) {
+            clearTheme();
+        } else {
+            theme = name;
+            hub.saveData("theme", name);
             applyTheme();
+        }
         search();
     }
 
     // A typed search replaces the theme.
     function searchFor(text) {
         query = text;
-        if (theme !== "") {
-            theme = "";
-            hub.saveData("theme", "");
-        }
+        if (theme !== "")
+            clearTheme();
         search();
-    }
-
-    function leave() {
-        hub.showLibrary();
     }
 
     function url(pageNumber, tag) {
@@ -203,7 +217,7 @@ FocusScope {
             return;
         if (results.count === 0 && errorText !== "")
             search();
-        else if (page < lastPage && results.count > 0)
+        else if (page < lastPage)
             fetchPage(page + 1);
     }
 
@@ -263,16 +277,19 @@ FocusScope {
             else
                 pages.push(got);
         }
-        // A mix shows what arrived even if some of its searches failed.
-        if (pages.length === 0) {
+        const before = results.count;
+        append(interleaved(pages.map(p => p.data)));
+        // A mix shows what arrived even if some of its searches failed. With
+        // nothing to show, say why and leave the page to be tried again.
+        if (failure !== "" && results.count === before) {
             errorText = failure;
             return;
         }
         page = pageNumber;
-        const before = results.count;
-        append(interleaved(pages.map(p => p.data)));
         if (theme === "mix") {
-            lastPage = results.count > before ? page + 1 : page;
+            // Over once every tag has been asked and nothing new comes.
+            const more = results.count > before || page * mixSize < mixOrder.length;
+            lastPage = more ? page + 1 : page;
         } else {
             const meta = pages[0].meta || {};
             lastPage = meta.last_page || 1;
