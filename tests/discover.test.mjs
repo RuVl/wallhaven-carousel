@@ -203,3 +203,34 @@ test('every theme has a button', () => {
     for (const theme of ['mix', ...searching().state.themes])
         assert.ok(buttons.includes(theme), theme);
 });
+
+test('tags belong to the wallpaper they were asked for, and are asked for once', () => {
+    const { state, calls } = discovery({ details: {}, fetchingDetail: {}, previewing: false });
+    Object.assign(state.hub, fetchCommand);
+    const tagged = name => JSON.stringify({ data: { tags: [{ name }] } });
+    state.fetchDetail('1');
+    state.fetchDetail('2');
+    state.fetchDetail('1');
+    assert.equal(calls.length, 2);
+    calls[0][2](tagged('first'), 0);
+    calls[1][2](tagged('second'), 0);
+    assert.deepEqual([...state.details['1'].tags], ['first']);
+    assert.deepEqual([...state.details['2'].tags], ['second']);
+    state.fetchDetail('1');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map(c => c[0]), ['', '']);
+    state.fetchDetail('3');
+    calls[2][2]('HTTP 429', 1);
+    state.fetchDetail('3');
+    assert.equal(calls.length, 4);
+});
+
+test('the original is decoded at the size that fills the screen', () => {
+    const { state } = discovery({ preview: { width: 1920, height: 1080 }, Screen: { devicePixelRatio: 1 } });
+    assert.equal(state.decodeWidth('3840x2160'), 1920);
+    assert.equal(state.decodeWidth('5120x1440'), 3840);
+    assert.equal(state.decodeWidth('2160x3840'), 1920);
+    assert.equal(state.decodeWidth('1280x720'), 1280);
+    state.Screen.devicePixelRatio = 2;
+    assert.equal(state.decodeWidth('7680x4320'), 3840);
+});

@@ -7,7 +7,7 @@
 A fullscreen skewed carousel of your wallpaper folder, with favorites, color and tag filters,<br>
 a shuffle that only picks favorites, and Wallhaven search, full-size preview and download in the same overlay.
 
-[![DMS 1.6.0+](https://img.shields.io/badge/DMS-1.6.0%2B-8E4EC6?style=flat-square)](https://github.com/AvengeMedia/DankMaterialShell)
+[![DMS 2.0.0+](https://img.shields.io/badge/DMS-2.0.0%2B-8E4EC6?style=flat-square)](https://github.com/AvengeMedia/DankMaterialShell)
 [![Wallhaven SFW](https://img.shields.io/badge/Wallhaven-SFW-E6B325?style=flat-square)](https://wallhaven.cc)
 [![License MIT](https://img.shields.io/badge/license-MIT-30A46C?style=flat-square)](LICENSE)
 
@@ -63,7 +63,7 @@ With a Wallhaven API key in the settings, SFW, Sketchy and NSFW buttons show up 
 
 `Space`, a double click on a result, or a click on the picture in the side panel opens the wallpaper full screen. A small copy shows at once, and the original fades in over it, with a progress bar while it loads. `Tab`, or a click on the picture, switches between the whole picture and filling the screen the way it would sit as your wallpaper. The arrow keys and the wheel go to the next or previous result, `Enter`, `F` and `D` download from there, and `Esc` goes back to the results.
 
-The originals you open are kept in `~/.cache/DankMaterialShell/wallhavenCarousel/preview` for 30 minutes after their last fetch or reuse. The next and previous results are fetched and decoded ahead, with at most three downloads running at once. Opening a preview can download three full images. Downloading a wallpaper you already previewed copies it from this cache.
+The originals you open are kept in `~/.cache/DankMaterialShell/wallhavenCarousel/preview` for at least 30 minutes after their last fetch or reuse; opening another preview clears older ones. The next and previous results are fetched and decoded ahead, with at most three downloads running at once. Opening a preview can download three full images. Downloading a wallpaper you already previewed copies it from this cache.
 
 ## Delete to the Trash
 
@@ -75,7 +75,7 @@ The [full demo video](https://github.com/alicercedigital/wallhaven-carousel/rele
 
 You need:
 
-- DankMaterialShell 1.6.0 or later, managing your wallpaper (Settings → Wallpaper). The plugin sets wallpapers through DMS, so swww, hyprpaper and swaybg setups won't see its changes.
+- DankMaterialShell 2.0.0 or later, managing your wallpaper (Settings → Wallpaper). The plugin sets wallpapers through DMS, so swww, hyprpaper and swaybg setups won't see its changes.
 - `python3` and ImageMagick for the color filter. Everything else works without them, and the color dots stay empty.
 
 From the DMS plugin browser, open Settings → Plugins → Browse and pick Wallhaven Carousel. From a terminal:

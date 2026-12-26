@@ -355,5 +355,8 @@
   },
   "Abstract": {
     "Abstract": "Abstrato"
+  },
+  "The folder doesn't exist: %1": {
+    "The folder doesn't exist: %1": "A pasta não existe: %1"
   }
 }

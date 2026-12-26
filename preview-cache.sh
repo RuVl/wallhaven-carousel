@@ -31,8 +31,13 @@ fi
 
 trap 'rm -f -- "$1.part"' 0
 trap 'exit 1' 1 2 15
+# Both tries share one limit, shorter than the 400 seconds QML allows: a slow
+# download starts from zero every time, so cutting it short never ends it.
+end=$(($(date +%s) + 380))
 for attempt in 1 2; do
-    if dms dl --connect-timeout 10 --timeout 180 --user-agent "$3" \
+    left=$((end - $(date +%s)))
+    [ "$left" -gt 0 ] || break
+    if dms dl --connect-timeout 10 --timeout "$left" --user-agent "$3" \
         -o "$1.part" "$2" >/dev/null 2>&1 && [ -s "$1.part" ]; then
         mv -- "$1.part" "$1" && exit 0
     fi
