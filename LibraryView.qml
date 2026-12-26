@@ -743,7 +743,7 @@ FocusScope {
                             }
 
                             // DMS's thumbnail cache (~/.cache/DankMaterialShell/imagecache):
-                            // the full image is decoded once, then a small PNG loads from
+                            // the full image is decoded once, then a small copy loads from
                             // then on. Its own size keeps it apart from DMS's
                             // picker, which caches a different crop at 1024.
                             // Fixed at full 16:9 and centred, so widening the card
@@ -752,6 +752,7 @@ FocusScope {
                             // whole wallpaper (1280 also keeps it apart from the
                             // old slice-shaped 768 crops).
                             CachingImage {
+                                id: thumb
                                 x: (parent.width - width) / 2
                                 width: view.imgW
                                 height: view.cardH
@@ -759,6 +760,14 @@ FocusScope {
                                 maxCacheSize: 1280
                                 fillMode: Image.PreserveAspectCrop
                                 animate: false
+                                // Encoding a PNG this size blocks the whole shell for
+                                // a few hundred ms per card; a JPEG takes a few. The
+                                // property is new in DMS 2.2, so it is not bound here:
+                                // that would stop the plugin from loading on 2.0 and 2.1.
+                                Component.onCompleted: {
+                                    if ("cacheOpaque" in thumb)
+                                        thumb.cacheOpaque = true;
+                                }
                             }
 
                             // The star and the "in use" chip sit on the picture: dark with light
